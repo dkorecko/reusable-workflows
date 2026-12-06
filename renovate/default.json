@@ -1,0 +1,197 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Shared Renovate preset for our apps and libraries. Extend it with github>dkorecko/reusable-workflows//renovate/default; add //renovate/automerge only where pull requests are built and tested (README.md).",
+  "extends": [
+    "config:recommended",
+    ":timezone(Europe/Bratislava)"
+  ],
+  "labels": [
+    "dependencies"
+  ],
+  "schedule": [
+    "before 7am on monday"
+  ],
+  "prConcurrentLimit": 6,
+  "prHourlyLimit": 3,
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bin/**",
+    "**/obj/**",
+    "**/.claude/**"
+  ],
+  "minimumReleaseAge": "3 days",
+  "internalChecksFilter": "strict",
+  "packageRules": [
+    {
+      "description": "Our own packages: Devity.* (incl. Devity.NETCore.MailKit) and Nexlo.* in one pull request, without the 3-day wait",
+      "matchDatasources": [
+        "nuget"
+      ],
+      "matchPackageNames": [
+        "Devity.*",
+        "Nexlo.*"
+      ],
+      "groupName": "Devity and Nexlo packages",
+      "minimumReleaseAge": null
+    },
+    {
+      "description": ".NET: the SDK (global.json), runtime images and the packages released with each .NET version move together. A new .NET major gets its own pull request (see the last rule).",
+      "matchPackageNames": [
+        "Microsoft.AspNetCore.*",
+        "Microsoft.EntityFrameworkCore",
+        "Microsoft.EntityFrameworkCore.*",
+        "Microsoft.Extensions.*",
+        "Microsoft.Data.Sqlite",
+        "Microsoft.Data.Sqlite.*",
+        "System.Text.Json",
+        "dotnet-ef",
+        "dotnet-sdk",
+        "Npgsql.EntityFrameworkCore.PostgreSQL",
+        "Pomelo.EntityFrameworkCore.MySql",
+        "Microting.EntityFrameworkCore.MySql",
+        "mcr.microsoft.com/dotnet/**"
+      ],
+      "groupName": ".NET",
+      "separateMultipleMajor": true
+    },
+    {
+      "description": "Testing packages",
+      "matchDatasources": [
+        "nuget"
+      ],
+      "matchPackageNames": [
+        "Microsoft.NET.Test.Sdk",
+        "xunit",
+        "xunit.*",
+        "NUnit",
+        "NUnit3TestAdapter",
+        "NUnit.*",
+        "bunit",
+        "bunit.*",
+        "coverlet.*",
+        "Moq",
+        "NSubstitute",
+        "FluentAssertions",
+        "Shouldly",
+        "Microsoft.Playwright",
+        "Microsoft.Playwright.*",
+        "Testcontainers",
+        "Testcontainers.*"
+      ],
+      "groupName": "test packages"
+    },
+    {
+      "description": "npm build tooling (Tailwind, PostCSS, Babel, esbuild...) and every devDependency in one pull request. In our Blazor apps Tailwind is sometimes a plain dependency, so it is matched by name too.",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchDepTypes": [
+        "devDependencies"
+      ],
+      "groupName": "npm build tooling"
+    },
+    {
+      "matchManagers": [
+        "npm"
+      ],
+      "matchPackageNames": [
+        "tailwindcss",
+        "@tailwindcss/*",
+        "postcss",
+        "postcss-*",
+        "autoprefixer",
+        "esbuild",
+        "@babel/*",
+        "babel-*",
+        "core-js",
+        "prettier",
+        "prettier-*"
+      ],
+      "groupName": "npm build tooling"
+    },
+    {
+      "description": "Astro sites: Astro and its integrations together",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchPackageNames": [
+        "astro",
+        "@astrojs/*"
+      ],
+      "groupName": "Astro"
+    },
+    {
+      "matchManagers": [
+        "github-actions"
+      ],
+      "groupName": "GitHub Actions"
+    },
+    {
+      "description": "Major updates: always a pull request to review, with a label to find them by",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "automerge": false,
+      "addLabels": [
+        "major"
+      ]
+    },
+    {
+      "description": "A new .NET major also needs the target framework changed, so its pull request is created only when ticked on the dependency dashboard",
+      "matchPackageNames": [
+        "Microsoft.AspNetCore.*",
+        "Microsoft.EntityFrameworkCore",
+        "Microsoft.EntityFrameworkCore.*",
+        "Microsoft.Extensions.*",
+        "Microsoft.Data.Sqlite",
+        "Microsoft.Data.Sqlite.*",
+        "System.Text.Json",
+        "dotnet-ef",
+        "dotnet-sdk",
+        "Npgsql.EntityFrameworkCore.PostgreSQL",
+        "Pomelo.EntityFrameworkCore.MySql",
+        "Microting.EntityFrameworkCore.MySql",
+        "mcr.microsoft.com/dotnet/**"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Database images (docker-compose for local development): a major needs a data migration, so only minor and patch updates",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "matchPackageNames": [
+        "mysql",
+        "postgres",
+        "mariadb",
+        "redis",
+        "mongo",
+        "valkey/valkey",
+        "postgis/postgis",
+        "docker.io/library/mysql",
+        "docker.io/library/postgres",
+        "docker.io/library/mariadb",
+        "docker.io/library/redis",
+        "docker.io/library/mongo",
+        "mcr.microsoft.com/mssql/server"
+      ],
+      "enabled": false
+    }
+  ],
+  "vulnerabilityAlerts": {
+    "schedule": [
+      "at any time"
+    ],
+    "minimumReleaseAge": null,
+    "labels": [
+      "dependencies",
+      "security"
+    ]
+  }
+}

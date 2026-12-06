@@ -1,0 +1,150 @@
+name: Compute the next SemVer version
+
+# Works out the next version of a package (or of several packages released together) from the
+# conventional commit messages since its last release tag. Callers publish with the version it
+# returns and then call semver-release.yml, which creates the tag the next run starts from.
+#
+# Bump rules, from the commits since the last tag that touch `paths`:
+#   type!: ... or a "BREAKING CHANGE:" footer   -> major
+#   feat: ...                                   -> minor
+#   fix / perf / refactor / revert: ...         -> patch
+#   a subject that is not a conventional commit -> patch (it changed the package, so release it)
+#   docs / test / ci / chore / build / style    -> no release
+# A repository with no release tag yet, or whose last tag sorts below `initial_version`, releases
+# `initial_version` itself: that is how a package switches to this scheme.
+
+on:
+  workflow_call:
+    inputs:
+      initial_version:
+        description: The first version under this scheme. Must sort above every version already published.
+        required: true
+        type: string
+      paths:
+        description: Space-separated paths whose commits count. Leave empty to count every commit.
+        required: false
+        type: string
+        default: ''
+      tag_prefix:
+        required: false
+        type: string
+        default: v
+    outputs:
+      version:
+        description: The version to publish, e.g. 2027.1.0. Empty when `release` is false.
+        value: ${{ jobs.version.outputs.version }}
+      release:
+        description: '"true" when there is something to release.'
+        value: ${{ jobs.version.outputs.release }}
+      previous_tag:
+        description: The last release tag, or empty. Pass it on to semver-release.yml.
+        value: ${{ jobs.version.outputs.previous_tag }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+      release: ${{ steps.next.outputs.release }}
+      previous_tag: ${{ steps.next.outputs.previous_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the whole history and its tags
+
+      - id: next
+        shell: bash
+        env:
+          INITIAL_VERSION: ${{ inputs.initial_version }}
+          PATHS: ${{ inputs.paths }}
+          TAG_PREFIX: ${{ inputs.tag_prefix }}
+        run: |
+          set -euo pipefail
+
+          if ! [[ $INITIAL_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::initial_version must be MAJOR.MINOR.PATCH, got '$INITIAL_VERSION'"
+            exit 1
+          fi
+
+          # The highest stable release tag by version (not by date); prerelease tags are skipped.
+          previous_tag=$(git tag --list "${TAG_PREFIX}*" \
+            | grep -E "^${TAG_PREFIX}[0-9]+\.[0-9]+\.[0-9]+$" \
+            | sort -V | tail -n1 || true)
+          previous_version=${previous_tag#"$TAG_PREFIX"}
+
+          read -ra path_args <<< "$PATHS"
+          range=HEAD
+          if [[ -n $previous_tag ]]; then range="$previous_tag..HEAD"; fi
+          mapfile -t commits < <(git log --no-merges --format=%H "$range" -- "${path_args[@]}")
+
+          # 3 = major, 2 = minor, 1 = patch, 0 = nothing to release
+          level=0
+          counted=()
+          conventional='^([A-Za-z]+)(\([^)]*\))?(!)?: '
+          for commit in "${commits[@]}"; do
+            subject=$(git log -1 --format=%s "$commit")
+            body=$(git log -1 --format=%b "$commit")
+            if grep -qE '^BREAKING[ -]CHANGE:' <<< "$body"; then
+              commit_level=3
+            elif [[ $subject =~ $conventional ]]; then
+              if [[ -n ${BASH_REMATCH[3]} ]]; then
+                commit_level=3
+              else
+                case ${BASH_REMATCH[1],,} in
+                  feat) commit_level=2 ;;
+                  fix|perf|refactor|revert) commit_level=1 ;;
+                  *) commit_level=0 ;;
+                esac
+              fi
+            else
+              commit_level=1
+            fi
+            echo "$commit_level  $subject"
+            counted+=("| ${commit:0:7} | $(case $commit_level in 3) echo major;; 2) echo minor;; 1) echo patch;; *) echo none;; esac) | ${subject//|/\\|} |")
+            if (( commit_level > level )); then level=$commit_level; fi
+          done
+
+          release=false
+          version=
+          if [[ -z $previous_tag ]] || [[ $(printf '%s\n%s\n' "$previous_version" "$INITIAL_VERSION" | sort -V | head -n1) != "$INITIAL_VERSION" ]]; then
+            # No tag yet, or the last one is from before this scheme: start it.
+            release=true
+            version=$INITIAL_VERSION
+          elif (( level > 0 )); then
+            IFS=. read -r major minor patch <<< "$previous_version"
+            case $level in
+              3) version="$((major + 1)).0.0" ;;
+              2) version="$major.$((minor + 1)).0" ;;
+              1) version="$major.$minor.$((patch + 1))" ;;
+            esac
+            release=true
+          fi
+
+          if [[ $release == true ]] && git rev-parse -q --verify "refs/tags/$TAG_PREFIX$version" > /dev/null; then
+            echo "::error::Tag $TAG_PREFIX$version already exists"
+            exit 1
+          fi
+
+          echo "Previous tag: ${previous_tag:-none}; ${#commits[@]} commit(s) since; release: $release ${version}"
+          {
+            if [[ $release == true ]]; then
+              echo "### Releasing $TAG_PREFIX$version"
+            else
+              echo "### Nothing to release"
+            fi
+            echo
+            echo "Previous release: ${previous_tag:-none}. Commits since then that touch the packages: ${#commits[@]}."
+            if (( ${#commits[@]} > 0 )); then
+              echo
+              echo "| Commit | Counts as | Subject |"
+              echo "| --- | --- | --- |"
+              printf '%s\n' "${counted[@]}"
+            fi
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          {
+            echo "version=$version"
+            echo "release=$release"
+            echo "previous_tag=$previous_tag"
+          } >> "$GITHUB_OUTPUT"

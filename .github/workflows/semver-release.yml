@@ -1,0 +1,55 @@
+name: Tag a SemVer release
+
+# Call after the packages are published: creates the tag semver-version.yml starts from next time,
+# and a GitHub release whose notes list the commits since the previous tag. Renovate shows those
+# notes in its update pull requests. The caller must grant `contents: write`.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      previous_tag:
+        description: semver-version.yml's previous_tag output.
+        required: false
+        type: string
+        default: ''
+      paths:
+        description: The same paths given to semver-version.yml.
+        required: false
+        type: string
+        default: ''
+      tag_prefix:
+        required: false
+        type: string
+        default: v
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          PREVIOUS_TAG: ${{ inputs.previous_tag }}
+          PATHS: ${{ inputs.paths }}
+          TAG_PREFIX: ${{ inputs.tag_prefix }}
+        run: |
+          set -euo pipefail
+          read -ra path_args <<< "$PATHS"
+          if [[ -n $PREVIOUS_TAG ]]; then
+            git log --no-merges --format='- %s (%h)' "$PREVIOUS_TAG..HEAD" -- "${path_args[@]}" > notes.md
+          else
+            echo "First release with semantic versioning." > notes.md
+          fi
+          if [[ ! -s notes.md ]]; then echo "No package changes; this release moves the version scheme." > notes.md; fi
+          # Creates the tag on the commit that was built, without pushing from git.
+          gh release create "$TAG_PREFIX$VERSION" --target "$GITHUB_SHA" --title "$TAG_PREFIX$VERSION" --notes-file notes.md

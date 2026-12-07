@@ -5,7 +5,17 @@ accounts. This repository is public so that repositories in any of them can use 
 
 ## Deploys
 
-- `reusable-vps-deploy.yml`: builds an ASP.NET Core app and rsyncs it to the VPS.
+- `reusable-vps-deploy.yml`: builds an ASP.NET Core app and copies it to the VPS.
+  - `deploy_strategy: restart` (default): swaps `current` and kills the process; systemd starts
+    it again after 10 s. Every older release is deleted.
+  - `deploy_strategy: bluegreen`: no downtime, for apps that Fleet runs blue/green
+    (`blueGreen = true` in Fleet's `hosts/vps/dotnet-apps.nix`). The server starts the release
+    next to the live one, waits for its `/healthz` (the process and the database), moves traffic,
+    and stops the old copy after a 30 s drain; a release that is not healthy never gets traffic,
+    and the run fails. The live release and the previous one are kept. `rollback_to: previous` (or a release id from
+    `sudo fleet-app <app> status`) goes back without building. Before deploying, it fails on a
+    new migration that drops, renames or alters existing schema, which the live release may still
+    use; do that in a later release, or mark the migration `// contract: <why it is safe>`.
 - `reusable-astro-deploy.yml`: builds an Astro site and deploys it.
 
 ## SemVer releases of NuGet packages

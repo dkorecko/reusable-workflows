@@ -16,6 +16,15 @@ on:
       link_shared_dir: { required: false, type: boolean, default: false }
       shared_dir_source: { required: false, type: string, default: "shared/uploaded" }
       shared_dir_target: { required: false, type: string, default: "wwwroot/uploaded" }
+      # "restart": swap `current` and kill the process; systemd starts it again
+      # (seconds of downtime). "bluegreen": Fleet's zero-downtime deploys, for
+      # apps with `blueGreen = true` in Fleet (hosts/vps/dotnet-apps.nix): the
+      # server starts the release next to the live one, waits for its /healthz,
+      # then moves traffic (`sudo fleet-app <server_username> deploy <release>`).
+      deploy_strategy: { required: false, type: string, default: "restart" }
+      # bluegreen only: "previous", or a release id from `fleet-app <app> status`,
+      # goes back to that release instead of building and deploying.
+      rollback_to: { required: false, type: string, default: "" }
     secrets:
       ssh_private_key: { required: true }
 
@@ -29,11 +38,30 @@ jobs:
           ref: ${{ inputs.branch }}
           fetch-depth: 0
 
+      - name: Check inputs
+        shell: bash
+        env:
+          STRATEGY: ${{ inputs.deploy_strategy }}
+          ROLLBACK_TO: ${{ inputs.rollback_to }}
+        run: |
+          case "$STRATEGY" in
+            restart|bluegreen) ;;
+            *) echo "::error::deploy_strategy must be restart or bluegreen, not '$STRATEGY'"; exit 1 ;;
+          esac
+          if [[ -n "$ROLLBACK_TO" && "$STRATEGY" != bluegreen ]]; then
+            echo "::error::rollback_to needs deploy_strategy: bluegreen"; exit 1
+          fi
+          if [[ -n "$ROLLBACK_TO" && ! "$ROLLBACK_TO" =~ ^[A-Za-z0-9._-]{1,100}$ ]]; then
+            echo "::error::rollback_to is not a release id"; exit 1
+          fi
+
       - name: Check for changes
         id: check-changes
         shell: bash
         run: |
-          if [[ "${{ github.event_name }}" == "push" ]]; then
+          if [[ -n "${{ inputs.rollback_to }}" ]]; then
+            echo "changes=false" >> "$GITHUB_OUTPUT"
+          elif [[ "${{ github.event_name }}" == "push" ]]; then
             if git diff --name-only ${{ github.event.before }} ${{ github.sha }} | grep -E '^(${{ inputs.path_filters }})/'; then
               echo "changes=true" >> "$GITHUB_OUTPUT"
             else
@@ -66,7 +94,7 @@ jobs:
         run: dotnet publish ${{ inputs.project_path }} -c Release -o ./artifacts/publish
 
       - name: Prepare SSH
-        if: steps.check-changes.outputs.changes == 'true'
+        if: steps.check-changes.outputs.changes == 'true' || inputs.rollback_to != ''
         run: |
           install -m 700 -d ~/.ssh
 
@@ -75,8 +103,38 @@ jobs:
 
           echo "${{ inputs.server_known_hosts }}" > ~/.ssh/known_hosts
           chmod 644 ~/.ssh/known_hosts
+      # With blue/green, the live release keeps running on the new schema for a
+      # while (and again after a rollback), so a release may only add to the
+      # schema: drop or rename a column or table in a later release, once no
+      # running code uses it, and mark that migration with a `// contract:`
+      # comment saying why it is safe.
+      - name: Check migrations are backwards compatible
+        if: steps.check-changes.outputs.changes == 'true' && inputs.deploy_strategy == 'bluegreen'
+        shell: bash
+        run: |
+          set -euo pipefail
+          live="$(ssh -p "${{ inputs.server_port }}" "${{ inputs.server_username }}@${{ inputs.server_host }}" \
+            "readlink '${{ inputs.deploy_root }}/current'" || true)"
+          live_commit="$(basename "${live:-none}" | cut -d- -f1)"
+          if ! git cat-file -e "$live_commit^{commit}" 2>/dev/null; then
+            echo "::warning::Live release '${live:-none}' is not a commit of this repository; migrations not checked."
+            exit 0
+          fi
+          echo "Migrations added since the live release ($live_commit):"
+          bad=0
+          while IFS= read -r file; do
+            case "$file" in *.Designer.cs|*ModelSnapshot.cs) continue ;; esac
+            echo "  $file"
+            if grep -Eq 'migrationBuilder\.(DropColumn|DropTable|RenameColumn|RenameTable|RenameIndex|AlterColumn)\b' "$file" \
+              && ! grep -q '// contract:' "$file"; then
+              echo "::error file=$file::Drops, renames or alters existing schema, which the live release may still use. Do it in a later release, or add a '// contract: <why it is safe>' comment."
+              bad=1
+            fi
+          done < <(git diff --name-only --diff-filter=A "$live_commit" HEAD | grep '/Migrations/.*\.cs$' || true)
+          exit "$bad"
+
       - name: Deploy
-        if: steps.check-changes.outputs.changes == 'true'
+        if: steps.check-changes.outputs.changes == 'true' && inputs.deploy_strategy == 'restart'
         env:
           RELEASE_ID: ${{ github.sha }}
         run: |
@@ -112,3 +170,52 @@ jobs:
             current_target=\$(readlink -f '${{ inputs.deploy_root }}/current')
             find '${{ inputs.deploy_root }}/releases' -maxdepth 1 -mindepth 1 -not -path \"\$current_target\" -exec rm -rf {} +
           "
+
+      - name: Deploy (blue/green)
+        if: steps.check-changes.outputs.changes == 'true' && inputs.deploy_strategy == 'bluegreen'
+        env:
+          # Unique per run: a re-run never writes into a release that is running.
+          RELEASE_ID: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+
+          release_dir="${{ inputs.deploy_root }}/releases/$RELEASE_ID"
+          if [[ "${{ inputs.shared_dir_source }}" == /* ]]; then
+            source_path="${{ inputs.shared_dir_source }}"
+          else
+            source_path="${{ inputs.deploy_root }}/${{ inputs.shared_dir_source }}"
+          fi
+
+          ssh -p "${{ inputs.server_port }}" "${{ inputs.server_username }}@${{ inputs.server_host }}" \
+            "mkdir -p '$release_dir' && if [ '${{ inputs.link_shared_dir }}' = 'true' ]; then mkdir -p '$source_path'; fi"
+
+          scp -C -P "${{ inputs.server_port }}" -r ./artifacts/publish/. "${{ inputs.server_username }}@${{ inputs.server_host }}:$release_dir/"
+
+          if [ "${{ inputs.link_shared_dir }}" = "true" ]; then
+            ssh -p "${{ inputs.server_port }}" "${{ inputs.server_username }}@${{ inputs.server_host }}" "
+              set -euo pipefail
+              target_path=\"$release_dir/${{ inputs.shared_dir_target }}\"
+              rm -rf \"\$target_path\"
+              mkdir -p \"\$(dirname \"\$target_path\")\"
+              ln -sfn '$source_path' \"\$target_path\"
+            "
+          fi
+
+          # Starts the release next to the live one, waits for its health
+          # check, moves traffic, drains the old one; prunes old releases.
+          # Fails (and alerts on Discord) without touching traffic when the
+          # new release is not healthy.
+          ssh -p "${{ inputs.server_port }}" "${{ inputs.server_username }}@${{ inputs.server_host }}" \
+            "/run/wrappers/bin/sudo -n /run/current-system/sw/bin/fleet-app '${{ inputs.server_username }}' deploy '$RELEASE_ID'"
+
+      - name: Roll back (blue/green)
+        if: inputs.rollback_to != ''
+        env:
+          ROLLBACK_TO: ${{ inputs.rollback_to }}
+        run: |
+          set -euo pipefail
+          if [ "$ROLLBACK_TO" = previous ]; then target=""; else target="$ROLLBACK_TO"; fi
+          ssh -p "${{ inputs.server_port }}" "${{ inputs.server_username }}@${{ inputs.server_host }}" \
+            "/run/wrappers/bin/sudo -n /run/current-system/sw/bin/fleet-app '${{ inputs.server_username }}' rollback $target"
+          ssh -p "${{ inputs.server_port }}" "${{ inputs.server_username }}@${{ inputs.server_host }}" \
+            "/run/wrappers/bin/sudo -n /run/current-system/sw/bin/fleet-app '${{ inputs.server_username }}' status"

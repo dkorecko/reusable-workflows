@@ -125,7 +125,10 @@ jobs:
           while IFS= read -r file; do
             case "$file" in *.Designer.cs|*ModelSnapshot.cs) continue ;; esac
             echo "  $file"
-            if grep -Eq 'migrationBuilder\.(DropColumn|DropTable|RenameColumn|RenameTable|RenameIndex|AlterColumn)\b' "$file" \
+            # Only Up() runs on deploy; Down() undoes the migration, so a new table's Down() drops it.
+            if awk '/void Up\(/ { up = 1 } /void Down\(/ { up = 0 }
+                up && /migrationBuilder\.(DropColumn|DropTable|RenameColumn|RenameTable|RenameIndex|AlterColumn)[(<]/ { found = 1 }
+                END { exit !found }' "$file" \
               && ! grep -q '// contract:' "$file"; then
               echo "::error file=$file::Drops, renames or alters existing schema, which the live release may still use. Do it in a later release, or add a '// contract: <why it is safe>' comment."
               bad=1

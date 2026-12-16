@@ -48,6 +48,7 @@ on:
         type: string
         default: ""
       dotnet_version:
+        description: SDK to build with (the deploys use the newest 10.0 SDK too)
         required: false
         type: string
         default: "10.0.x"
@@ -74,9 +75,24 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
 
-      - uses: actions/setup-dotnet@v5
+      - id: dotnet
+        uses: actions/setup-dotnet@v5
         with:
           dotnet-version: ${{ inputs.dotnet_version }}
+
+      # The implicit Microsoft.AspNetCore.App.Internal.Assets reference in packages.lock.json
+      # takes its version from the SDK, and global.json's rollForward: latestMajor would pick
+      # whichever newer SDK this runner image happens to carry. Build with the one just installed.
+      - name: Use the installed SDK
+        shell: bash
+        env:
+          SDK: ${{ steps.dotnet.outputs.dotnet-version }}
+        run: |
+          set -euo pipefail
+          [[ -f global.json ]] || echo '{}' > global.json
+          jq --arg v "$SDK" '.sdk = {version: $v, rollForward: "disable"}' global.json > "$RUNNER_TEMP/global.json"
+          mv "$RUNNER_TEMP/global.json" global.json
+          dotnet --version
 
       - name: Restore without the lock files
         env:
@@ -186,9 +202,24 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-dotnet@v5
+      - id: dotnet
+        uses: actions/setup-dotnet@v5
         with:
           dotnet-version: ${{ inputs.dotnet_version }}
+
+      # The implicit Microsoft.AspNetCore.App.Internal.Assets reference in packages.lock.json
+      # takes its version from the SDK, and global.json's rollForward: latestMajor would pick
+      # whichever newer SDK this runner image happens to carry. Build with the one just installed.
+      - name: Use the installed SDK
+        shell: bash
+        env:
+          SDK: ${{ steps.dotnet.outputs.dotnet-version }}
+        run: |
+          set -euo pipefail
+          [[ -f global.json ]] || echo '{}' > global.json
+          jq --arg v "$SDK" '.sdk = {version: $v, rollForward: "disable"}' global.json > "$RUNNER_TEMP/global.json"
+          mv "$RUNNER_TEMP/global.json" global.json
+          dotnet --version
 
       - uses: actions/cache@v5
         with:

@@ -227,7 +227,7 @@ jobs:
           key: ${{ runner.os }}-nuget-${{ hashFiles('global.json', '**/packages.lock.json') }}
           restore-keys: ${{ runner.os }}-nuget-
 
-      - name: Install ${{ inputs.apt_packages }}
+      - name: Install apt packages
         if: inputs.apt_packages != ''
         env:
           PACKAGES: ${{ inputs.apt_packages }}

@@ -57,6 +57,43 @@ jobs:
       paths: 'MyLib MyLib.Abstractions'
 ```
 
+## Pull request check (.NET apps)
+
+`reusable-dotnet-pr-check.yml` builds every pull request the way the deploy does: `dotnet restore
+--locked-mode`, a Release build (warnings stay warnings), `dotnet test`, and `dotnet ef migrations
+has-pending-model-changes` when `ef_project` is set (dotnet-ef at the app's EF Core version). It
+builds with the SDK it installs (`dotnet_version`, default `10.0.x`, the same as the `sdk:10.0`
+images), not a newer one the runner image may carry: the implicit
+`Microsoft.AspNetCore.App.Internal.Assets` entry in `packages.lock.json` follows the SDK.
+
+On a `renovate/*` branch it first restores without the lock (`--force-evaluate`), because Renovate
+does not regenerate `packages.lock.json` for a `global.json` change such as a Devity.Sdk update. If a
+lock file changed, a second job (which runs no code from the repository) commits only the
+`packages.lock.json` files as github-actions[bot], pushes them and starts the caller again by
+`workflow_dispatch`, which reports on the new commit. GitHub also lists a `pull_request` run for
+that push as "action required": it never runs and adds no check, so ignore it.
+
+```yaml
+# .github/workflows/pr-check.yml
+name: PR check
+on:
+  pull_request:
+  workflow_dispatch: # the lock-file job starts the check again with it
+jobs:
+  pr-check:
+    uses: dkorecko/reusable-workflows/.github/workflows/reusable-dotnet-pr-check.yml@main
+    permissions:
+      contents: write # only the job that commits regenerated lock files on Renovate branches
+      actions: write # and starts this check again for that commit
+    with:
+      solution: MyApp.sln
+      ef_project: MyApp.Internal          # optional: the project with the DbContext
+      ef_startup_project: MyApp.Web       # optional, defaults to ef_project
+      # apt_packages: "ffmpeg mkvtoolnix" # what the tests need
+      # playwright: true                  # installs Chromium after the build
+      # test_filter: "Category!=Slow"
+```
+
 ## Renovate
 
 [`renovate/default.json`](renovate/default.json) is the shared Renovate preset. Each app has a
@@ -106,6 +143,22 @@ default branch deploys (for the apps):
 
 It uses Renovate's own merge (not GitHub's auto-merge), so a branch with no checks at all is never
 merged. Today only Ticky and Devity have pull request CI.
+
+### Devity updates
+
+[`renovate/devity.json`](renovate/devity.json), for apps on Devity.Sdk whose pull requests run
+`reusable-dotnet-pr-check.yml`. Add it after `renovate/default`:
+
+- Devity (the SDK in `global.json` `msbuild-sdks` and the `Devity.*` packages) gets its own pull
+  request, outside the Nexlo group, at any time of the week.
+- Minor and patch updates are automerged by Renovate once every check on the head commit passed, on
+  weekdays 8am-3pm (merging deploys). Majors stay a pull request to review.
+- Not before a release is **4 hours** old. The `Devity.*` prefix is not reserved on nuget.org; every
+  `Devity.*` ID the apps use already belongs to our account, so only we can publish new versions of
+  them, and the delay leaves time to notice nuget.org's "package published" email for a release we did not
+  make and unlist it. Renovate cannot filter updates by package owner.
+- `gitIgnoredAuthors` lists github-actions[bot], so the lock-file commit doesn't count as a manual
+  edit (Renovate never automerges a branch someone else changed).
 
 Fleet keeps its own `renovate.json` (Nix flake inputs and container images, nothing this preset
 covers).

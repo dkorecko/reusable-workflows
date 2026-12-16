@@ -1,0 +1,247 @@
+name: Reusable .NET PR check
+
+# Builds and tests a pull request the way the deploy builds it, so Renovate can automerge
+# Devity minor and patch updates once this passes. Call it from `pull_request` and
+# `workflow_dispatch` (the second lets the lock-file job below start the check again):
+#
+#   on:
+#     pull_request:
+#     workflow_dispatch:
+#   jobs:
+#     pr-check:
+#       uses: dkorecko/reusable-workflows/.github/workflows/reusable-dotnet-pr-check.yml@main
+#       permissions: { contents: write, actions: write }   # only the lock-file job writes
+#       with:
+#         solution: MyApp.sln
+#         ef_project: MyApp.Web
+
+on:
+  workflow_call:
+    inputs:
+      solution:
+        description: Solution or project to restore, build and test (path from the repository root)
+        required: true
+        type: string
+      ef_project:
+        description: Project with the DbContext; empty skips the pending-model-changes check
+        required: false
+        type: string
+        default: ""
+      ef_startup_project:
+        description: Startup project for dotnet ef (defaults to ef_project)
+        required: false
+        type: string
+        default: ""
+      apt_packages:
+        description: Ubuntu packages the tests need, e.g. "ffmpeg mkvtoolnix"
+        required: false
+        type: string
+        default: ""
+      playwright:
+        description: Install Playwright's Chromium before the tests
+        required: false
+        type: boolean
+        default: false
+      test_filter:
+        description: dotnet test --filter expression; empty runs every test
+        required: false
+        type: string
+        default: ""
+      dotnet_version:
+        required: false
+        type: string
+        default: "10.0.x"
+
+jobs:
+  # Renovate updates the Devity.Sdk version in global.json but does not regenerate
+  # packages.lock.json for it (it only does that for project files), and the apps restore in
+  # locked mode. So on a Renovate branch, restore once without the lock and keep the result.
+  # This job runs the repository's restore (and so the new SDK package) with a read-only token.
+  refresh-lock-files:
+    if: >-
+      github.event_name == 'pull_request'
+      && startsWith(github.head_ref, 'renovate/')
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ inputs.dotnet_version }}
+
+      - name: Restore without the lock files
+        env:
+          SOLUTION: ${{ inputs.solution }}
+        run: dotnet restore "$SOLUTION" --force-evaluate
+
+      - name: Changed lock files
+        id: diff
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --name-only -- '*packages.lock.json' > changed.txt
+          git ls-files --others --exclude-standard -- '*packages.lock.json' >> changed.txt
+          if [[ -s changed.txt ]]; then
+            cat changed.txt
+            tar -czf lock-files.tgz -T changed.txt
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Lock files are up to date."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.diff.outputs.changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: lock-files
+          path: lock-files.tgz
+          retention-days: 1
+
+  # Runs no code from the repository: it only commits the lock files, pushes them and starts
+  # the check again. Pushes made with GITHUB_TOKEN don't trigger pull_request runs;
+  # workflow_dispatch is the exception, and its run reports on the new head commit.
+  push-lock-files:
+    needs: refresh-lock-files
+    if: needs.refresh-lock-files.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: lock-files
+          path: ${{ runner.temp }}
+
+      - name: Commit, push and check again
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.head_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/lock-files.tgz"
+          # Only packages.lock.json files, inside the repository.
+          if tar -tzf "$archive" | grep -v -E '^([A-Za-z0-9._-]+/)*packages\.lock\.json$' | grep -q . \
+            || tar -tzf "$archive" | grep -q -E '(^|/)\.\.(/|$)'; then
+            echo "::error::The lock-file archive holds something other than packages.lock.json files"; exit 1
+          fi
+          tar -xzf "$archive"
+          tar -tzf "$archive" | xargs git add --
+
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if [[ "$(git ls-remote "$remote" "refs/heads/$BRANCH" | cut -f1)" != "$HEAD_SHA" ]]; then
+            echo "The branch moved on since this run started; its own run refreshes the lock files."
+            exit 0
+          fi
+
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m 'chore(deps): update packages.lock.json'
+          git -c core.hooksPath=/dev/null push "$remote" "HEAD:refs/heads/$BRANCH"
+
+          workflow_file="${WORKFLOW_REF%@*}"
+          workflow_file="${workflow_file##*/}"
+          gh workflow run "$workflow_file" --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+          echo "Pushed the lock files; '$workflow_file' runs again on $BRANCH." >> "$GITHUB_STEP_SUMMARY"
+
+  check:
+    needs: refresh-lock-files
+    # Skipped when the lock files were just pushed: the run started for the new commit checks it.
+    if: >-
+      always()
+      && needs.refresh-lock-files.result != 'failure'
+      && needs.refresh-lock-files.result != 'cancelled'
+      && needs.refresh-lock-files.outputs.changed != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    concurrency:
+      group: ${{ github.workflow }}-check-${{ github.head_ref || github.ref }}
+      cancel-in-progress: true
+    env:
+      SOLUTION: ${{ inputs.solution }}
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ inputs.dotnet_version }}
+
+      - uses: actions/cache@v5
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('global.json', '**/packages.lock.json') }}
+          restore-keys: ${{ runner.os }}-nuget-
+
+      - name: Install ${{ inputs.apt_packages }}
+        if: inputs.apt_packages != ''
+        env:
+          PACKAGES: ${{ inputs.apt_packages }}
+        run: |
+          sudo apt-get update -qq
+          # shellcheck disable=SC2086
+          sudo apt-get install -y -qq --no-install-recommends $PACKAGES
+
+      - name: Restore (locked)
+        run: dotnet restore "$SOLUTION" --locked-mode
+
+      - name: Build
+        run: dotnet build "$SOLUTION" --configuration Release --no-restore
+
+      - name: Install Playwright Chromium
+        if: inputs.playwright
+        shell: bash
+        run: |
+          set -euo pipefail
+          script="$(find . -path '*/bin/Release/*/playwright.ps1' -print -quit)"
+          if [[ -z "$script" ]]; then echo "::error::No playwright.ps1 in a Release build output"; exit 1; fi
+          pwsh "$script" install --with-deps chromium
+
+      - name: Test
+        env:
+          FILTER: ${{ inputs.test_filter }}
+        shell: bash
+        run: |
+          args=(--configuration Release --no-build)
+          if [[ -n "$FILTER" ]]; then args+=(--filter "$FILTER"); fi
+          dotnet test "$SOLUTION" "${args[@]}"
+
+      - name: EF Core model matches the migrations
+        if: inputs.ef_project != ''
+        shell: bash
+        env:
+          EF_PROJECT: ${{ inputs.ef_project }}
+          EF_STARTUP: ${{ inputs.ef_startup_project || inputs.ef_project }}
+        run: |
+          set -euo pipefail
+          dir="$EF_STARTUP"; [[ -d "$dir" ]] || dir="$(dirname "$dir")"
+          # dotnet-ef at the EF Core version the app restores.
+          version="$(jq -r '[.dependencies[] | .["Microsoft.EntityFrameworkCore"].resolved // empty] | first // empty' "$dir/packages.lock.json")"
+          if [[ -z "$version" ]]; then echo "::error::No Microsoft.EntityFrameworkCore in $dir/packages.lock.json"; exit 1; fi
+          dotnet tool install dotnet-ef --version "$version" --tool-path "$RUNNER_TEMP/ef"
+          "$RUNNER_TEMP/ef/dotnet-ef" migrations has-pending-model-changes \
+            --project "$EF_PROJECT" --startup-project "$EF_STARTUP" \
+            --configuration Release --no-build

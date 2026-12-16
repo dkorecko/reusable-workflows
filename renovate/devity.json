@@ -1,0 +1,51 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "For apps on Devity.Sdk whose pull requests run reusable-dotnet-pr-check.yml: Devity minor and patch updates (the SDK in global.json and the Devity.* packages) are automerged once every check on the pull request has passed. Majors stay manual. Extend it after renovate/default.",
+  "gitIgnoredAuthors": [
+    "41898282+github-actions[bot]@users.noreply.github.com"
+  ],
+  "packageRules": [
+    {
+      "description": "Devity gets its own pull request (out of the Devity and Nexlo group), so a Nexlo update that waits for review never holds it back",
+      "matchDatasources": [
+        "nuget"
+      ],
+      "matchPackageNames": [
+        "Devity.*"
+      ],
+      "groupName": "Devity",
+      "schedule": [
+        "at any time"
+      ],
+      "minimumReleaseAge": "4 hours"
+    },
+    {
+      "matchDatasources": [
+        "nuget"
+      ],
+      "matchPackageNames": [
+        "Nexlo.*"
+      ],
+      "groupName": "Nexlo packages"
+    },
+    {
+      "description": "Merged by Renovate itself (not GitHub's auto-merge) only when every check on the head commit passed: a commit with no checks is pending, never green. Merging deploys, so only in working hours.",
+      "matchDatasources": [
+        "nuget"
+      ],
+      "matchPackageNames": [
+        "Devity.*"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": false,
+      "automergeSchedule": [
+        "after 8am and before 3pm every weekday"
+      ]
+    }
+  ]
+}

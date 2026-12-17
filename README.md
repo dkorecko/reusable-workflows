@@ -93,6 +93,8 @@ jobs:
       # npm_ci: "."                       # for a build that needs node_modules installed first
       # playwright: true                  # installs Chromium after the build (on ubuntu-24.04)
       # test_filter: "Category!=Slow"
+      # env: |                          # placeholder settings the app requires at startup
+      #   MYAPP_API_URL=http://localhost
 ```
 
 ## Renovate

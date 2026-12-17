@@ -52,6 +52,11 @@ on:
         required: false
         type: string
         default: ""
+      env:
+        description: KEY=value lines set for the build, tests and the EF check, e.g. placeholder settings the app requires at startup (never secrets)
+        required: false
+        type: string
+        default: ""
       dotnet_version:
         description: SDK to build with (the deploys use the newest 10.0 SDK too)
         required: false
@@ -241,6 +246,19 @@ jobs:
           sudo apt-get update -qq
           # shellcheck disable=SC2086
           sudo apt-get install -y -qq --no-install-recommends $PACKAGES
+
+      - name: Environment
+        if: inputs.env != ''
+        shell: bash
+        env:
+          VARS: ${{ inputs.env }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r line; do
+            [[ -z "${line// }" ]] && continue
+            if [[ ! "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*=.*$ ]]; then echo "::error::env: '$line' is not KEY=value"; exit 1; fi
+            echo "$line" >> "$GITHUB_ENV"
+          done <<< "$VARS"
 
       - name: npm ci
         if: inputs.npm_ci != ''

@@ -145,7 +145,8 @@ default branch deploys (for the apps):
 ```
 
 It uses Renovate's own merge (not GitHub's auto-merge), so a branch with no checks at all is never
-merged. Today only Ticky and Devity have pull request CI.
+merged. Ticky, Devity and the apps that call `reusable-dotnet-pr-check.yml` have pull request CI;
+the apps on Devity.Sdk use `renovate/devity` (below) rather than this preset.
 
 ### Devity updates
 

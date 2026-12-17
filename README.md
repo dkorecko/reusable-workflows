@@ -90,7 +90,8 @@ jobs:
       ef_project: MyApp.Internal          # optional: the project with the DbContext
       ef_startup_project: MyApp.Web       # optional, defaults to ef_project
       # apt_packages: "ffmpeg mkvtoolnix" # what the tests need
-      # playwright: true                  # installs Chromium after the build
+      # npm_ci: "."                       # for a build that needs node_modules installed first
+      # playwright: true                  # installs Chromium after the build (on ubuntu-24.04)
       # test_filter: "Category!=Slow"
 ```
 

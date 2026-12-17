@@ -37,8 +37,13 @@ on:
         required: false
         type: string
         default: ""
+      npm_ci:
+        description: Folders to run `npm ci` in before the build, for apps whose build doesn't install its own node_modules (e.g. ".")
+        required: false
+        type: string
+        default: ""
       playwright:
-        description: Install Playwright's Chromium before the tests
+        description: Install Playwright's Chromium before the tests (runs on ubuntu-24.04, which Playwright supports)
         required: false
         type: boolean
         default: false
@@ -186,7 +191,8 @@ jobs:
       && needs.refresh-lock-files.result != 'failure'
       && needs.refresh-lock-files.result != 'cancelled'
       && needs.refresh-lock-files.outputs.changed != 'true'
-    runs-on: ubuntu-latest
+    # Playwright doesn't support Chromium on ubuntu-latest (26.04) yet.
+    runs-on: ${{ inputs.playwright && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -235,6 +241,15 @@ jobs:
           sudo apt-get update -qq
           # shellcheck disable=SC2086
           sudo apt-get install -y -qq --no-install-recommends $PACKAGES
+
+      - name: npm ci
+        if: inputs.npm_ci != ''
+        shell: bash
+        env:
+          DIRS: ${{ inputs.npm_ci }}
+        run: |
+          set -euo pipefail
+          for dir in $DIRS; do (cd "$dir" && npm ci --no-audit --no-fund); done
 
       - name: Restore (locked)
         run: dotnet restore "$SOLUTION" --locked-mode
